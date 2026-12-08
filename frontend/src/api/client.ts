@@ -48,8 +48,11 @@ export const api = {
       },
     ),
   triggerNudge: (cronToken: string) =>
-    request<{ nudges_sent: number }>("/api/v1/cron/nudge", {
-      method: "POST",
-      headers: { "X-Cron-Token": cronToken },
-    }),
+    request<{ nudges_sent: number; checkouts: import("../types").Checkout[] }>(
+      "/api/v1/cron/nudge",
+      {
+        method: "POST",
+        headers: { "X-Cron-Token": cronToken },
+      },
+    ),
 };

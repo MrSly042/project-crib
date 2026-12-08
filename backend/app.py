@@ -2,7 +2,7 @@ import os
 from datetime import timedelta
 
 from dotenv import load_dotenv
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, redirect, request
 from flask_cors import CORS
 
 from config import Config
@@ -59,6 +59,18 @@ def _get_tool_by_barcode(barcode: str):
 
 
 def register_routes(app):
+    @app.get("/")
+    def root():
+        if config.FLASK_ENV == "production":
+            return jsonify(
+                {
+                    "app": "Project CRIB API",
+                    "ui": "Serve the frontend build separately (Vite app).",
+                    "health": "/api/v1/health",
+                }
+            )
+        return redirect("http://localhost:5173/")
+
     @app.get("/api/v1/health")
     def health():
         return jsonify({"status": "ok", "twilio": config.twilio_configured})

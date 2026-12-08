@@ -1,37 +1,71 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api } from "../api/client";
+import type { Checkout } from "../types";
 
 interface DevToolsProps {
   onRefresh: () => void;
 }
 
+interface Status {
+  kind: "ok" | "error";
+  text: string;
+}
+
+function overdueMessage(checkout: Checkout | undefined): string {
+  const name = checkout?.tool?.name ?? "the tool";
+  const barcode = checkout?.tool?.barcode;
+  return barcode
+    ? `${name} (${barcode}) is now marked 50 hours overdue. Run the cron nudge to send the reminder.`
+    : `${name} is now marked 50 hours overdue. Run the cron nudge to send the reminder.`;
+}
+
+function nudgeMessage(nudgesSent: number, checkouts: Checkout[]): string {
+  if (nudgesSent === 0) {
+    return "No overdue tools needed a reminder.";
+  }
+  const names = checkouts
+    .map((c) => c.tool?.name)
+    .filter((n): n is string => Boolean(n));
+  const list = names.length ? ` for ${names.join(", ")}` : "";
+  const unit = nudgesSent === 1 ? "reminder" : "reminders";
+  return `Sent ${nudgesSent} ${unit}${list}. Check the Flask terminal for [MOCK SMS SENT] if Twilio is not configured.`;
+}
+
 export function DevTools({ onRefresh }: DevToolsProps) {
   const [cronToken, setCronToken] = useState("dev-cron-token-change-me");
-  const [log, setLog] = useState<string | null>(null);
+  const [status, setStatus] = useState<Status | null>(null);
   const [busy, setBusy] = useState(false);
+  const detailsRef = useRef<HTMLDetailsElement>(null);
 
-  const run = async (label: string, fn: () => Promise<unknown>) => {
+  const run = async (fn: () => Promise<string>) => {
     setBusy(true);
-    setLog(null);
+    setStatus(null);
+    if (detailsRef.current) detailsRef.current.open = true;
     try {
-      const result = await fn();
-      setLog(`${label}: ${JSON.stringify(result)}`);
+      const text = await fn();
+      setStatus({ kind: "ok", text });
       onRefresh();
     } catch (e) {
-      setLog(`${label} failed: ${e instanceof Error ? e.message : "error"}`);
+      setStatus({
+        kind: "error",
+        text: e instanceof Error ? e.message : "Something went wrong",
+      });
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <details className="rounded-2xl border border-slate-800 bg-slate-900/50 p-4 text-sm">
+    <details
+      ref={detailsRef}
+      className="rounded-2xl border border-slate-800 bg-slate-900/50 p-4 text-sm"
+    >
       <summary className="cursor-pointer font-medium text-slate-400">
         Developer tools (cron & time-travel)
       </summary>
       <div className="mt-3 space-y-3">
         <label className="block">
-          <span className="text-xs text-slate-500">X-Cron-Token</span>
+          <span className="text-xs text-slate-500">Cron token</span>
           <input
             value={cronToken}
             onChange={(e) => setCronToken(e.target.value)}
@@ -43,7 +77,10 @@ export function DevTools({ onRefresh }: DevToolsProps) {
             type="button"
             disabled={busy}
             onClick={() =>
-              run("simulate-overdue", () => api.simulateOverdue("CRIB-001"))
+              run(async () => {
+                const result = await api.simulateOverdue("CRIB-001");
+                return overdueMessage(result.checkout);
+              })
             }
             className="rounded-lg bg-violet-700 px-3 py-1.5 text-xs hover:bg-violet-600 disabled:opacity-50"
           >
@@ -53,20 +90,30 @@ export function DevTools({ onRefresh }: DevToolsProps) {
             type="button"
             disabled={busy}
             onClick={() =>
-              run("cron-nudge", () => api.triggerNudge(cronToken))
+              run(async () => {
+                const result = await api.triggerNudge(cronToken);
+                return nudgeMessage(result.nudges_sent, result.checkouts ?? []);
+              })
             }
             className="rounded-lg bg-violet-700 px-3 py-1.5 text-xs hover:bg-violet-600 disabled:opacity-50"
           >
             Run cron nudge
           </button>
         </div>
-        {log && (
-          <pre className="overflow-x-auto rounded-lg bg-slate-950 p-2 text-xs text-slate-300">
-            {log}
-          </pre>
+        {status && (
+          <p
+            className={`rounded-lg px-3 py-2 text-sm ${
+              status.kind === "ok"
+                ? "bg-emerald-950/60 text-emerald-200"
+                : "bg-red-950/60 text-red-300"
+            }`}
+          >
+            {status.text}
+          </p>
         )}
         <p className="text-xs text-slate-500">
-          Check the Flask terminal for [MOCK SMS SENT] when Twilio is not configured.
+          Open the app at http://localhost:5173/. The Flask process on port 5000 is
+          the API only.
         </p>
       </div>
     </details>

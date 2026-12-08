@@ -12,6 +12,10 @@ Lean, barcode-based tool-crib inventory tracking for trades companies. Technicia
 
 ## Quick start
 
+The app UI is **http://localhost:5173/** (Vite). Port 5000 is the JSON API only — opening it in a browser will redirect you to 5173 in development.
+
+Run **both** processes, then open the Vite URL.
+
 ### Backend
 
 ```bash
@@ -34,7 +38,7 @@ npm install
 npm run dev
 ```
 
-UI runs at `http://localhost:5173` (proxies `/api` to Flask).
+Open **http://localhost:5173/** in the browser. Vite proxies `/api` to Flask on port 5000.
 
 ## Demo data
 
