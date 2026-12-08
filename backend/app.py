@@ -6,7 +6,7 @@ from flask import Flask, jsonify, redirect, request
 from flask_cors import CORS
 
 from config import Config
-from models import Checkout, Technician, Tool, db, utcnow
+from models import ActivityLog, Checkout, Technician, Tool, db, utcnow
 from services.sms import send_sms
 
 load_dotenv()
@@ -24,6 +24,7 @@ def create_app():
     with app.app_context():
         db.create_all()
         _seed_demo_data()
+        _backfill_logs_from_checkouts()
 
     register_routes(app)
     return app
@@ -56,6 +57,54 @@ def _require_cron_token():
 
 def _get_tool_by_barcode(barcode: str):
     return Tool.query.filter_by(barcode=barcode.strip().upper()).first()
+
+
+def _log_activity(action, tool, actor_name=None, detail=None, at=None):
+    entry = ActivityLog(
+        created_at=at or utcnow(),
+        action=action,
+        tool_name=tool.name if tool else "Unknown tool",
+        barcode=tool.barcode if tool else "",
+        actor_name=actor_name,
+        detail=detail
+        or f"{action.replace('_', ' ').title()} {tool.name if tool else ''}".strip(),
+    )
+    db.session.add(entry)
+    return entry
+
+
+def _backfill_logs_from_checkouts():
+    if ActivityLog.query.first():
+        return
+    for checkout in Checkout.query.order_by(Checkout.checked_out_at.asc()):
+        tool = checkout.tool
+        tech = checkout.technician
+        actor = tech.name if tech else None
+        _log_activity(
+            "checkout",
+            tool,
+            actor,
+            f"Checked out {tool.name} ({tool.barcode}) to {actor or 'unknown'}",
+            at=checkout.checked_out_at,
+        )
+        if checkout.nudge_sent_at:
+            _log_activity(
+                "nudge",
+                tool,
+                actor,
+                f"Overdue reminder sent to {actor or 'unknown'} for {tool.name}",
+                at=checkout.nudge_sent_at,
+            )
+        if checkout.returned_at:
+            hours = round(checkout.hours_out(), 1)
+            _log_activity(
+                "return",
+                tool,
+                actor,
+                f"Returned {tool.name} ({tool.barcode}) after {hours}h",
+                at=checkout.returned_at,
+            )
+    db.session.commit()
 
 
 def register_routes(app):
@@ -95,6 +144,12 @@ def register_routes(app):
             description=data.get("description"),
         )
         db.session.add(tool)
+        _log_activity(
+            "registered",
+            tool,
+            None,
+            f"Added {tool.name} ({tool.barcode}) to inventory",
+        )
         db.session.commit()
         return jsonify(tool.to_dict()), 201
 
@@ -141,6 +196,12 @@ def register_routes(app):
 
         checkout = Checkout(tool_id=tool.id, technician_id=tech.id)
         db.session.add(checkout)
+        _log_activity(
+            "checkout",
+            tool,
+            tech.name,
+            f"Checked out {tool.name} ({tool.barcode}) to {tech.name}",
+        )
         db.session.commit()
         return jsonify(checkout.to_dict()), 201
 
@@ -160,6 +221,15 @@ def register_routes(app):
             return jsonify({"error": "tool is not checked out"}), 409
 
         checkout.returned_at = utcnow()
+        hours = round(checkout.hours_out(), 1)
+        actor = checkout.technician.name if checkout.technician else None
+        _log_activity(
+            "return",
+            tool,
+            actor,
+            f"Returned {tool.name} ({tool.barcode}) after {hours}h"
+            + (f" by {actor}" if actor else ""),
+        )
         db.session.commit()
         return jsonify(checkout.to_dict())
 
@@ -183,11 +253,31 @@ def register_routes(app):
         if not new_tech:
             return jsonify({"error": "technician not found"}), 404
 
+        from_name = checkout.technician.name if checkout.technician else "unknown"
         checkout.returned_at = utcnow()
         new_checkout = Checkout(tool_id=tool.id, technician_id=new_tech.id)
         db.session.add(new_checkout)
+        _log_activity(
+            "transfer",
+            tool,
+            new_tech.name,
+            f"Transferred {tool.name} ({tool.barcode}) from {from_name} to {new_tech.name}",
+        )
         db.session.commit()
         return jsonify(new_checkout.to_dict()), 201
+
+    @app.get("/api/v1/logs")
+    def list_logs():
+        try:
+            limit = min(int(request.args.get("limit", 50)), 200)
+        except ValueError:
+            limit = 50
+        action = (request.args.get("action") or "").strip().lower()
+        query = ActivityLog.query
+        if action:
+            query = query.filter_by(action=action)
+        rows = query.order_by(ActivityLog.created_at.desc()).limit(limit).all()
+        return jsonify([row.to_dict() for row in rows])
 
     @app.get("/api/v1/checkouts/active")
     def active_checkouts():
@@ -223,6 +313,12 @@ def register_routes(app):
             )
             send_sms(tech.phone, body, config)
             checkout.nudge_sent_at = utcnow()
+            _log_activity(
+                "nudge",
+                tool,
+                tech.name,
+                f"Overdue reminder sent to {tech.name} for {tool.name} ({tool.barcode})",
+            )
             sent.append(checkout.to_dict())
 
         db.session.commit()
@@ -259,6 +355,13 @@ def register_routes(app):
             checked_out_at=past,
         )
         db.session.add(checkout)
+        _log_activity(
+            "overdue_sim",
+            tool,
+            tech.name,
+            f"Time-travel: {tool.name} ({tool.barcode}) marked 50h overdue under {tech.name}",
+            at=past,
+        )
         db.session.commit()
         return jsonify(
             {

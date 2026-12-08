@@ -23,3 +23,21 @@ export interface Checkout {
   nudge_sent_at?: string | null;
   hours_out?: number;
 }
+
+export type ActivityAction =
+  | "checkout"
+  | "return"
+  | "transfer"
+  | "nudge"
+  | "overdue_sim"
+  | "registered";
+
+export interface ActivityLog {
+  id: number;
+  created_at: string;
+  action: ActivityAction | string;
+  tool_name: string;
+  barcode: string;
+  actor_name?: string | null;
+  detail: string;
+}

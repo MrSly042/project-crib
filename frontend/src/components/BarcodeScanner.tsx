@@ -1,5 +1,5 @@
-import { Html5Qrcode, Html5QrcodeSupportedFormats } from "html5-qrcode";
 import { useEffect, useRef, useState } from "react";
+import { decodeBarcodeFromFile, videoToFile } from "../lib/decodeBarcode";
 
 interface CameraOption {
   id: string;
@@ -8,22 +8,7 @@ interface CameraOption {
 
 interface BarcodeScannerProps {
   onScan: (barcode: string) => void;
-  paused?: boolean;
 }
-
-const BARCODE_FORMATS = [
-  Html5QrcodeSupportedFormats.CODE_128,
-  Html5QrcodeSupportedFormats.CODE_39,
-  Html5QrcodeSupportedFormats.CODE_93,
-  Html5QrcodeSupportedFormats.CODABAR,
-  Html5QrcodeSupportedFormats.EAN_13,
-  Html5QrcodeSupportedFormats.EAN_8,
-  Html5QrcodeSupportedFormats.UPC_A,
-  Html5QrcodeSupportedFormats.UPC_E,
-  Html5QrcodeSupportedFormats.ITF,
-  Html5QrcodeSupportedFormats.QR_CODE,
-  Html5QrcodeSupportedFormats.DATA_MATRIX,
-];
 
 function friendlyCameraError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
@@ -31,112 +16,122 @@ function friendlyCameraError(err: unknown): string {
     return "Camera permission was blocked. Allow camera access for this site and try again.";
   }
   if (/NotFoundError|no camera|Requested device not found/i.test(msg)) {
-    return "No camera was found. Plug one in, or type the barcode below.";
+    return "No camera was found. Plug one in, or upload a photo below.";
   }
   if (/NotReadableError|TrackStartError|in use/i.test(msg)) {
     return "The camera is already in use by another app or browser tab.";
   }
   if (/OverconstrainedError|facingMode/i.test(msg)) {
-    return "This device has no rear camera. Choose another camera from the list.";
+    return "Could not open that camera. Try another camera, or upload a photo.";
   }
-  return "Could not start the camera. You can still type a barcode below.";
+  return "Could not start the camera. You can still upload a photo or type a barcode.";
 }
 
-function pickDefaultCamera(cameras: CameraOption[]): string {
-  const rear = cameras.find((c) =>
-    /back|rear|environment|world/i.test(c.label),
-  );
-  return (rear ?? cameras[0])?.id ?? "";
-}
-
-export function BarcodeScanner({ onScan, paused = false }: BarcodeScannerProps) {
+export function BarcodeScanner({ onScan }: BarcodeScannerProps) {
   const [manual, setManual] = useState("");
   const [cameraOn, setCameraOn] = useState(false);
+  const [previewReady, setPreviewReady] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [cameras, setCameras] = useState<CameraOption[]>([]);
   const [cameraId, setCameraId] = useState("");
   const [lastRead, setLastRead] = useState<string | null>(null);
-  const [hint, setHint] = useState(
-    "Fill the yellow box with the barcode. 1D labels and QR codes both work.",
-  );
+  const [snapshotUrl, setSnapshotUrl] = useState<string | null>(null);
+  const [needsRetake, setNeedsRetake] = useState(false);
 
-  const onScanRef = useRef(onScan);
-  onScanRef.current = onScan;
-  const lastScanAt = useRef(0);
-  const lastValue = useRef("");
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const snapshotUrlRef = useRef<string | null>(null);
+
+  const clearSnapshot = () => {
+    if (snapshotUrlRef.current) {
+      URL.revokeObjectURL(snapshotUrlRef.current);
+      snapshotUrlRef.current = null;
+    }
+    setSnapshotUrl(null);
+  };
 
   useEffect(() => {
-    if (paused || !cameraOn) return;
+    return () => {
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      if (snapshotUrlRef.current) URL.revokeObjectURL(snapshotUrlRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!cameraOn) {
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+      if (videoRef.current) videoRef.current.srcObject = null;
+      setPreviewReady(false);
+      return;
+    }
 
     let cancelled = false;
-    let scanner: Html5Qrcode | null = null;
-
-    const handleDecoded = (decoded: string) => {
-      const code = decoded.trim().toUpperCase();
-      if (!code || cancelled) return;
-      const now = Date.now();
-      if (code === lastValue.current && now - lastScanAt.current < 2500) {
-        return;
-      }
-      lastValue.current = code;
-      lastScanAt.current = now;
-      setLastRead(code);
-      setHint(`Scanned ${code}`);
-      onScanRef.current(code);
-    };
-
-    const config = {
-      fps: 15,
-      qrbox: (viewfinderWidth: number, viewfinderHeight: number) => ({
-        width: Math.floor(viewfinderWidth * 0.88),
-        height: Math.max(
-          90,
-          Math.min(Math.floor(viewfinderHeight * 0.32), 150),
-        ),
-      }),
-      aspectRatio: 1.777778,
-      disableFlip: false,
-    };
+    let localStream: MediaStream | null = null;
 
     const start = async () => {
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
-      if (cancelled) return;
+      setScanError(null);
+      setPreviewReady(false);
+      const video = cameraId
+        ? { deviceId: { exact: cameraId } }
+        : { facingMode: "environment" as const };
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video,
+        });
+      } catch (err) {
+        if (cancelled) return;
+        if (cameraId) {
+          try {
+            localStream = await navigator.mediaDevices.getUserMedia({
+              audio: false,
+              video: true,
+            });
+          } catch (retryErr) {
+            setScanError(friendlyCameraError(retryErr));
+            setCameraOn(false);
+            return;
+          }
+        } else {
+          setScanError(friendlyCameraError(err));
+          setCameraOn(false);
+          return;
+        }
+      }
 
-      scanner = new Html5Qrcode("crib-qr-reader", {
-        formatsToSupport: BARCODE_FORMATS,
-        verbose: false,
-      });
+      if (cancelled) {
+        localStream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = localStream;
+      const node = videoRef.current;
+      if (node) {
+        node.srcObject = localStream;
+        try {
+          await node.play();
+        } catch {
+          /* autoplay can wait for metadata */
+        }
+      }
 
       try {
-        const devices = await Html5Qrcode.getCameras();
+        const devices = await navigator.mediaDevices.enumerateDevices();
         if (cancelled) return;
-        const options = devices.map((d, i) => ({
-          id: d.id,
-          label: d.label || `Camera ${i + 1}`,
-        }));
-        setCameras(options);
-        const selected = cameraId || pickDefaultCamera(options);
-
-        const cameraConfig = selected
-          ? selected
-          : { facingMode: "environment" };
-        await scanner.start(cameraConfig, config, handleDecoded, () => {});
-      } catch (firstErr) {
-        if (cancelled) return;
-        try {
-          await scanner.start(
-            { facingMode: "environment" },
-            config,
-            handleDecoded,
-            () => {},
-          );
-        } catch {
-          if (!cancelled) {
-            setScanError(friendlyCameraError(firstErr));
-            setCameraOn(false);
-          }
-        }
+        setCameras(
+          devices
+            .filter((device) => device.kind === "videoinput")
+            .map((device, index) => ({
+              id: device.deviceId,
+              label: device.label || `Camera ${index + 1}`,
+            })),
+        );
+      } catch {
+        /* listing cameras is optional */
       }
     };
 
@@ -144,46 +139,83 @@ export function BarcodeScanner({ onScan, paused = false }: BarcodeScannerProps) 
 
     return () => {
       cancelled = true;
-      const instance = scanner;
-      if (!instance) return;
-      instance
-        .stop()
-        .then(() => instance.clear())
-        .catch(() => {});
+      localStream?.getTracks().forEach((track) => track.stop());
+      if (streamRef.current === localStream) streamRef.current = null;
     };
-  }, [cameraOn, cameraId, paused]);
+  }, [cameraOn, cameraId]);
+
+  const applyDecoded = (code: string) => {
+    setNeedsRetake(false);
+    setScanError(null);
+    setLastRead(code);
+    onScan(code);
+  };
+
+  const scanFile = async (file: File) => {
+    setBusy(true);
+    setScanError(null);
+    setNeedsRetake(false);
+    try {
+      const code = await decodeBarcodeFromFile(file);
+      if (code) {
+        applyDecoded(code);
+        return;
+      }
+      setNeedsRetake(true);
+      setScanError(
+        "Could not read a barcode or QR code in that photo. Move closer, reduce glare, and retake or upload again.",
+      );
+    } catch {
+      setNeedsRetake(true);
+      setScanError(
+        "Could not read that image. Try another photo or type the barcode.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const showPreviewFile = (file: File) => {
+    clearSnapshot();
+    const url = URL.createObjectURL(file);
+    snapshotUrlRef.current = url;
+    setSnapshotUrl(url);
+  };
+
+  const takePicture = async () => {
+    const video = videoRef.current;
+    if (!video || !previewReady || !video.videoWidth) {
+      setScanError("Wait for the camera preview, then take the picture.");
+      return;
+    }
+    try {
+      const file = await videoToFile(video);
+      showPreviewFile(file);
+      await scanFile(file);
+    } catch (err) {
+      setScanError(
+        err instanceof Error ? err.message : "Could not capture the photo.",
+      );
+    }
+  };
+
+  const retake = () => {
+    clearSnapshot();
+    setNeedsRetake(false);
+    setScanError(null);
+    void videoRef.current?.play();
+  };
 
   const submitManual = (e: React.FormEvent) => {
     e.preventDefault();
     const code = manual.trim().toUpperCase();
     if (!code) return;
-    setLastRead(code);
-    onScan(code);
+    applyDecoded(code);
   };
 
-  const scanFromFile = async (file: File) => {
-    setScanError(null);
-    const scanner = new Html5Qrcode("crib-file-reader", {
-      formatsToSupport: BARCODE_FORMATS,
-      verbose: false,
-    });
-    try {
-      const decoded = await scanner.scanFile(file, false);
-      const code = decoded.trim().toUpperCase();
-      setLastRead(code);
-      setHint(`Scanned ${code} from photo`);
-      onScan(code);
-    } catch {
-      setScanError(
-        "No barcode found in that image. Try a sharper, closer photo.",
-      );
-    } finally {
-      try {
-        scanner.clear();
-      } catch {
-        /* ignore */
-      }
-    }
+  const onPickFile = async (file: File) => {
+    showPreviewFile(file);
+    await scanFile(file);
   };
 
   return (
@@ -196,7 +228,9 @@ export function BarcodeScanner({ onScan, paused = false }: BarcodeScannerProps) 
           type="button"
           onClick={() => {
             setScanError(null);
-            setCameraOn((v) => !v);
+            setNeedsRetake(false);
+            clearSnapshot();
+            setCameraOn((on) => !on);
           }}
           className="rounded-lg bg-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-600"
         >
@@ -212,9 +246,11 @@ export function BarcodeScanner({ onScan, paused = false }: BarcodeScannerProps) 
             onChange={(e) => {
               setCameraId(e.target.value);
               setScanError(null);
+              clearSnapshot();
             }}
             className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-800 px-2 py-1.5 text-sm text-slate-100"
           >
+            <option value="">Default camera</option>
             {cameras.map((cam) => (
               <option key={cam.id} value={cam.id}>
                 {cam.label}
@@ -224,13 +260,65 @@ export function BarcodeScanner({ onScan, paused = false }: BarcodeScannerProps) 
         </label>
       )}
 
-      <div
-        id="crib-qr-reader"
-        className={`overflow-hidden rounded-xl bg-black ${cameraOn ? "min-h-[220px]" : "hidden"}`}
-      />
-      <div id="crib-file-reader" className="hidden" />
+      {cameraOn && (
+        <div className="relative overflow-hidden rounded-xl bg-black">
+          <video
+            ref={videoRef}
+            className="block h-auto w-full min-h-[220px] object-cover"
+            autoPlay
+            muted
+            playsInline
+            onLoadedData={() => setPreviewReady(true)}
+          />
+          {snapshotUrl && (
+            <img
+              src={snapshotUrl}
+              alt="Captured barcode"
+              className="absolute inset-0 h-full w-full object-contain bg-black"
+            />
+          )}
+        </div>
+      )}
 
-      {cameraOn && <p className="mt-2 text-xs text-slate-400">{hint}</p>}
+      {cameraOn && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {!snapshotUrl ? (
+            <button
+              type="button"
+              disabled={busy || !previewReady}
+              onClick={() => void takePicture()}
+              className="flex-1 rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+            >
+              {previewReady ? "Take picture" : "Starting camera…"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={retake}
+              className="flex-1 rounded-xl bg-slate-700 px-4 py-3 text-sm font-semibold hover:bg-slate-600 disabled:opacity-50"
+            >
+              Retake
+            </button>
+          )}
+        </div>
+      )}
+
+      {cameraOn && !snapshotUrl && previewReady && (
+        <p className="mt-2 text-xs text-slate-400">
+          Line up the barcode or QR code, then take a picture to scan it.
+        </p>
+      )}
+
+      {busy && (
+        <p className="mt-2 text-xs text-slate-400">Reading barcode or QR code…</p>
+      )}
+
+      {needsRetake && (
+        <p className="mt-2 text-sm text-amber-200">
+          Retake or upload a closer photo with less glare.
+        </p>
+      )}
 
       {lastRead && (
         <p className="mt-2 font-mono text-sm text-amber-300">
@@ -261,11 +349,10 @@ export function BarcodeScanner({ onScan, paused = false }: BarcodeScannerProps) 
           ref={fileInputRef}
           type="file"
           accept="image/*"
-          capture="environment"
           className="hidden"
           onChange={(e) => {
             const file = e.target.files?.[0];
-            if (file) void scanFromFile(file);
+            if (file) void onPickFile(file);
             e.target.value = "";
           }}
         />
@@ -274,7 +361,7 @@ export function BarcodeScanner({ onScan, paused = false }: BarcodeScannerProps) 
           onClick={() => fileInputRef.current?.click()}
           className="text-xs text-slate-400 underline-offset-2 hover:text-slate-200 hover:underline"
         >
-          Scan from photo
+          Upload a photo
         </button>
       </div>
     </div>

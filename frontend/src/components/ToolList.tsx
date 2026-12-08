@@ -1,4 +1,6 @@
+import { useState } from "react";
 import type { Tool } from "../types";
+import { ActivityLogModal } from "./ActivityLogModal";
 
 interface ToolListProps {
   tools: Tool[];
@@ -11,8 +13,10 @@ function statusBadge(status: Tool["status"]) {
 }
 
 export function ToolList({ tools }: ToolListProps) {
+  const [logOpen, setLogOpen] = useState(false);
+
   return (
-    <div className="rounded-2xl border border-slate-700 bg-slate-900/80 p-4">
+    <div className="flex h-full flex-col rounded-2xl border border-slate-700 bg-slate-900/80 p-4">
       <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-slate-400">
         Inventory
       </h2>
@@ -41,6 +45,16 @@ export function ToolList({ tools }: ToolListProps) {
           </li>
         ))}
       </ul>
+      <div className="mt-auto flex justify-end pt-4">
+        <button
+          type="button"
+          onClick={() => setLogOpen(true)}
+          className="text-xs text-amber-400/90 underline-offset-2 hover:text-amber-300 hover:underline"
+        >
+          Activity log
+        </button>
+      </div>
+      <ActivityLogModal open={logOpen} onClose={() => setLogOpen(false)} />
     </div>
   );
 }

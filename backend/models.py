@@ -97,3 +97,29 @@ class Checkout(db.Model):
             "nudge_sent_at": self.nudge_sent_at.isoformat() if self.nudge_sent_at else None,
             "hours_out": round(self.hours_out(), 1),
         }
+
+
+class ActivityLog(db.Model):
+    __tablename__ = "activity_logs"
+
+    id = db.Column(db.Integer, primary_key=True)
+    created_at = db.Column(db.DateTime, default=utcnow, nullable=False, index=True)
+    action = db.Column(db.String(32), nullable=False, index=True)
+    tool_name = db.Column(db.String(200), nullable=False)
+    barcode = db.Column(db.String(64), nullable=False, index=True)
+    actor_name = db.Column(db.String(120))
+    detail = db.Column(db.String(500), nullable=False)
+
+    def to_dict(self):
+        stamp = self.created_at
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return {
+            "id": self.id,
+            "created_at": stamp.isoformat(),
+            "action": self.action,
+            "tool_name": self.tool_name,
+            "barcode": self.barcode,
+            "actor_name": self.actor_name,
+            "detail": self.detail,
+        }

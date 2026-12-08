@@ -47,6 +47,11 @@ export const api = {
         body: JSON.stringify({ barcode: barcode ?? "CRIB-001" }),
       },
     ),
+  listLogs: (limit = 50, action?: string) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (action) params.set("action", action);
+    return request<import("../types").ActivityLog[]>(`/api/v1/logs?${params}`);
+  },
   triggerNudge: (cronToken: string) =>
     request<{ nudges_sent: number; checkouts: import("../types").Checkout[] }>(
       "/api/v1/cron/nudge",
